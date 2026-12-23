@@ -1,0 +1,156 @@
+name: Auto Release
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - 'v*'
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Optional release tag override (e.g. v25.0.1)'
+        required: false
+        default: ''
+        type: string
+      publish_release:
+        description: 'Publish or update the GitHub Release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version and check if release is needed
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+        run: |
+          POM_VERSION="$(python3 -c '
+          import xml.etree.ElementTree as ET
+          root = ET.parse("pom.xml").getroot()
+          ns = {"m": "http://maven.apache.org/POM/4.0.0"}
+          ver = root.find("m:version", ns)
+          if ver is None:
+              ver = root.find("version")
+          print(ver.text.strip())
+          ')"
+          test -n "$POM_VERSION"
+
+          if [ "$EVENT_NAME" = "release" ]; then
+            TAG="$RELEASE_TAG"
+            VERSION="${TAG#v}"
+            SHOULD_BUILD="true"
+            SHOULD_PUBLISH="true"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ -n "$INPUT_TAG" ]; then
+              TAG="$INPUT_TAG"
+              VERSION="${TAG#v}"
+            else
+              VERSION="$POM_VERSION"
+              TAG="v${VERSION#v}"
+            fi
+            SHOULD_BUILD="true"
+            SHOULD_PUBLISH="${INPUT_PUBLISH:-false}"
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            VERSION="${TAG#v}"
+            SHOULD_BUILD="true"
+            SHOULD_PUBLISH="true"
+          else
+            VERSION="$POM_VERSION"
+            TAG="v${VERSION#v}"
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              echo "Release ${TAG} already exists; skipping release build."
+              SHOULD_BUILD="false"
+              SHOULD_PUBLISH="false"
+            else
+              echo "Release ${TAG} does not exist yet; building and publishing."
+              SHOULD_BUILD="true"
+              SHOULD_PUBLISH="true"
+            fi
+          fi
+
+          LOWER_VER="${VERSION,,}"
+          if [[ "$LOWER_VER" == *alpha* || "$LOWER_VER" == *beta* || "$LOWER_VER" == *rc* || "$LOWER_VER" == *snapshot* ]]; then
+            PRERELEASE="true"
+          else
+            PRERELEASE="false"
+          fi
+
+          SHORT_SHA="${GITHUB_SHA::7}"
+          echo "pom_version=${POM_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "should_build=${SHOULD_BUILD}" >> "$GITHUB_OUTPUT"
+          echo "should_publish=${SHOULD_PUBLISH}" >> "$GITHUB_OUTPUT"
+          echo "jar_path=target/FemCoreProtect-${VERSION}.jar" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Temurin Java 25
+        if: steps.meta.outputs.should_build == 'true'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Build and run CI smoke tests
+        if: steps.meta.outputs.should_build == 'true'
+        env:
+          POM_VERSION: ${{ steps.meta.outputs.pom_version }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          JAR_PATH: ${{ steps.meta.outputs.jar_path }}
+        run: |
+          mvn -B clean verify -Dcoreprotect.testSourceDirectory=src/ciTest/java -DfailIfNoTests=true
+          cp "target/CoreProtect-${POM_VERSION}.jar" "$JAR_PATH"
+          test -f "$JAR_PATH"
+          ls -lh "$JAR_PATH"
+
+      - name: Upload plugin JAR artifact
+        if: steps.meta.outputs.should_build == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: FemCoreProtect-${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.short_sha }}
+          path: ${{ steps.meta.outputs.jar_path }}
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          JAR_PATH: ${{ steps.meta.outputs.jar_path }}
+        run: |
+          if [ "$EVENT_NAME" = "release" ] || gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$JAR_PATH" --clobber
+          else
+            ARGS=(--target "$GITHUB_SHA" --title "FemCoreProtect ${VERSION}" --generate-notes)
+            if [ "$PRERELEASE" = "true" ]; then
+              ARGS+=(--prerelease)
+            fi
+            gh release create "$TAG" "$JAR_PATH" "${ARGS[@]}"
+          fi
