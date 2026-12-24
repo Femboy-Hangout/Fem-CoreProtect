@@ -121,9 +121,10 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           JAR_PATH: ${{ steps.meta.outputs.jar_path }}
         run: |
-          mvn -B clean verify -Dcoreprotect.testSourceDirectory=src/ciTest/java -DfailIfNoTests=true
+          mvn -B clean verify -Dproject.branch=development -Dcoreprotect.testSourceDirectory=src/ciTest/java -DfailIfNoTests=true
           cp "target/CoreProtect-${POM_VERSION}.jar" "$JAR_PATH"
           test -f "$JAR_PATH"
+          unzip -p "$JAR_PATH" coreprotect-build.properties | grep -q '^coreprotect\.branch=development$'
           ls -lh "$JAR_PATH"
 
       - name: Upload plugin JAR artifact

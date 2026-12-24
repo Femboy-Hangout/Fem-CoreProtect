@@ -15,6 +15,13 @@ import net.coreprotect.utility.VersionUtils;
 class VersionCheckSmokeTest {
 
     @Test
+    void buildMetadataHasValidVersionAndDevBranch() {
+        assertTrue(BuildMetadata.isValid(), () -> "Invalid BuildMetadata: " + BuildMetadata.validationError());
+        assertFalse(BuildMetadata.editionBranch().isEmpty(), "project.branch must be set so CoreProtect starts cleanly");
+        assertTrue(VersionUtils.isBranch("dev"), "project.branch must include 'dev' (e.g. development)");
+    }
+
+    @Test
     void latestVersionAllowsPaper2641AndRejectsNewerVersions() {
         assertEquals("26.4.1", ConfigHandler.LATEST_VERSION);
         assertFalse(VersionUtils.newVersion(ConfigHandler.LATEST_VERSION, "26.4"));
