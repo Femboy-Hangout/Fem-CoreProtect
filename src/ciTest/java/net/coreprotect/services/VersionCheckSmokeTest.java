@@ -15,10 +15,10 @@ import net.coreprotect.utility.VersionUtils;
 class VersionCheckSmokeTest {
 
     @Test
-    void buildMetadataHasValidVersionAndDevBranch() {
+    void buildMetadataHasValidVersionAndNonDevReleaseBranch() {
         assertTrue(BuildMetadata.isValid(), () -> "Invalid BuildMetadata: " + BuildMetadata.validationError());
         assertFalse(BuildMetadata.editionBranch().isEmpty(), "project.branch must be set so CoreProtect starts cleanly");
-        assertTrue(VersionUtils.isBranch("dev"), "project.branch must include 'dev' (e.g. development)");
+        assertFalse(VersionUtils.isBranch("dev"), "non-dev release branch is required so 25.0 DBs are not rejected as newer than 25.0-dev");
     }
 
     @Test
